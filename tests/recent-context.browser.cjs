@@ -316,6 +316,44 @@ test("对话上下文：完整脚本配置、采集与请求保护", async (t) =
         }
       },
     );
+    for (const label of ["反馈", "Feedback"]) {
+      await t.test(`当前 Codex 的 ${label} 操作区允许附带完整问答`, async () => {
+        const original = fixture(turn("1", "question", "answer"));
+        assert.ok(original.includes(actions));
+        const html = original.replace(
+          actions,
+          `<div class="actions"><button aria-label="复制">copy</button><button aria-label="${label}">${label}</button></div>`,
+        );
+        const page = await pageFor(true, html);
+        try {
+          assert.deepEqual(await collect(page), [
+            { role: "user", text: "question" },
+            { role: "assistant", text: "answer" },
+          ]);
+        } finally {
+          await page.close();
+        }
+      });
+    }
+    for (const [name, controls, extra] of [
+      ["中文前缀", '<div><button aria-label="复制">copy</button><button aria-label="反馈问题">feedback</button></div>', ""],
+      ["英文前缀", '<div><button aria-label="复制">copy</button><button aria-label="Feedback settings">feedback</button></div>', ""],
+      ["不同操作行", '<div><button aria-label="复制">copy</button></div><div><button aria-label="反馈">feedback</button></div>', ""],
+      ["代码块", '<pre><button aria-label="复制">copy</button><button aria-label="反馈">feedback</button></pre>', ""],
+      ["隐藏操作区", '<div hidden><button aria-label="复制">copy</button><button aria-label="反馈">feedback</button></div>', ""],
+      ["流式回答", '<div><button aria-label="复制">copy</button><button aria-label="反馈">feedback</button></div>', 'data-streaming="true"'],
+    ]) {
+      await t.test(`新反馈标签排除${name}`, async () => {
+        const original = fixture(turn("1", "question", "answer", extra));
+        assert.ok(original.includes(actions));
+        const page = await pageFor(true, original.replace(actions, controls));
+        try {
+          assert.equal(await collect(page), null);
+        } finally {
+          await page.close();
+        }
+      });
+    }
     await t.test("同轮多段助手消息只取最终回答，兼容评价回复入口", async () => {
       const html = fixture(
         turn("1", "question", "final answer")
