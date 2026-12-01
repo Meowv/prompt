@@ -757,7 +757,7 @@ Do not reproduce history unless needed to clarify the draft.`
     );
     node.dispatchEvent(new Event("change", { bubbles: true }));
   }
-  async function write(node, value) {
+  async function write(node, value, owner = dotsComposerIdentity(shell)) {
     if (unsafe(node) || !node.isConnected || composing || pendingWrite)
       return { status: "blocked" };
     const original = text(node),
@@ -781,6 +781,7 @@ Do not reproduce history unless needed to clarify the draft.`
       editor === node &&
       shell === container &&
       container.contains(node) &&
+      sameDotsComposer(owner, container) &&
       key === session() &&
       version === rev &&
       text(node) === original &&
@@ -1134,6 +1135,7 @@ Do not reproduce history unless needed to clarify the draft.`
       original: snapshot.original,
       result: expected,
       revision: snapshot.rev,
+      owner: snapshot.owner,
       pending: true,
     };
     rememberDraft(snapshot.key, current.draftRecord);
@@ -1143,6 +1145,7 @@ Do not reproduce history unless needed to clarify the draft.`
       snapshot = current?.snapshot;
     if (!record?.pending || drafts.get(snapshot.key) !== record) return;
     record.pending = false;
+    if (!sameDotsComposer(snapshot.owner, snapshot.container)) { drafts.delete(snapshot.key); return; }
     if (session() !== snapshot.key) return;
     const found = locate();
     if (!found || found.container !== snapshot.container) return;
@@ -1159,9 +1162,124 @@ Do not reproduce history unless needed to clarify the draft.`
       else drafts.delete(snapshot.key);
     }
   }
+  function dotsContextTurns(root, count) {
+    const rows = [...(root.querySelector(".message-list")?.children || [])];
+    const turns = [];
+    const limit = [1, 2, 3, 4].includes(count) ? count : 1;
+    const streaming = "[aria-busy='true'],[data-is-streaming='true'],[data-streaming='true'],[data-message-status='in_progress'],[data-status='streaming']";
+    const typing = [...root.querySelectorAll(".typing-dots")]
+      .some(node => !node.closest("[hidden],[inert]") && node.getClientRects().length > 0);
+    let latest = true;
+    let responses = [];
+    let invalid = false;
+    for (const row of rows.reverse()) {
+      const unavailable = !row.getAttribute("data-message-id")
+        || contextNodeHidden(row)
+        || !!row.closest("[data-codex-plus-ext]")
+        || (row.hasAttribute("data-message-render-skipped") && row.getAttribute("data-message-render-skipped") !== "false")
+        || !!row.querySelector('[data-message-render-skipped]:not([data-message-render-skipped="false"])')
+        || row.matches(streaming) || !!row.querySelector(streaming);
+      const bodies = [...row.querySelectorAll(".message-text")].filter(body => !contextNodeHidden(body));
+      if (row.classList.contains("self")) {
+        if (responses.length && !invalid && !unavailable && bodies.length === 1
+          && !row.hasAttribute("data-dot-message") && !(latest && typing)) {
+          // 归一化消息节点，继续使用普通聊天的正文提取与预算处理。
+          const assistant = document.createElement("div");
+          for (const body of responses) assistant.append(cloneContextMessage(body));
+          turns.unshift({ user: bodies[0], assistant });
+          if (turns.length >= limit) break;
+        }
+        responses = [];
+        invalid = false;
+        latest = false;
+        continue;
+      }
+      const actions = [...row.querySelectorAll(".message-inline-actions button[data-action]")]
+        .filter(action => !contextNodeHidden(action, false) && !action.closest("pre,code,[hidden],[inert],[data-codex-plus-ext]"));
+      const reply = actions.find(action => action.getAttribute("data-action") === "reply");
+      const complete = reply && actions.some(action => action.parentElement === reply.parentElement
+        && action.getAttribute("data-action") === "toggle-reaction-picker");
+      if (unavailable || !row.hasAttribute("data-dot-message") || bodies.length !== 1 || !complete) {
+        invalid = true;
+        continue;
+      }
+      responses.unshift(bodies[0]);
+    }
+    return turns;
+  }
+  const dotsComposerNodes = new WeakMap();
+  let nextDotsComposerNode = 0;
+  let dotsNavigationVersion = 0;
+  function markDotsNavigation(event) {
+    if (!job?.owner && !drafts.get(session())?.owner) return;
+    if (event && (shell?.closest("main.thread-pane")?.contains(event.target) || own(event.target))) return;
+    dotsNavigationVersion++;
+  }
+  function dotsNodeIdentity(node) {
+    if (!node) return 0;
+    if (!dotsComposerNodes.has(node)) dotsComposerNodes.set(node, ++nextDotsComposerNode);
+    return dotsComposerNodes.get(node);
+  }
+  function dotsContextScope(container) {
+    const pane = container?.closest("main.thread-pane");
+    if (!pane) return null;
+    const roots = [...pane.querySelectorAll('.messaging-root [data-role="messages-scroll"]')]
+      .filter(root => !root.closest('[hidden],[inert],[aria-hidden="true"],[data-codex-plus-ext]'));
+    if (!roots.length) return null;
+    return { pane, root: roots.length === 1 ? roots[0] : null };
+  }
+  function dotsComposerIdentity(container) {
+    const scope = dotsContextScope(container);
+    if (!scope) return null;
+    const list = scope.root?.querySelector(".message-list");
+    const firstId = list?.firstElementChild?.getAttribute("data-message-id");
+    const lastId = list?.lastElementChild?.getAttribute("data-message-id");
+    // 缓存只保留身份元数据，WeakMap 不持有已卸载窗格或消息正文。
+    return { bound: !!scope.root && !!list,
+      key: JSON.stringify([dotsNodeIdentity(scope.pane), dotsNodeIdentity(scope.root), dotsNodeIdentity(list), firstId, lastId, dotsNavigationVersion]) };
+  }
+  function sameDotsComposer(previous, container) {
+    const current = dotsComposerIdentity(container);
+    if (!previous || !current) return !previous && !current;
+    return previous.bound && current.bound && previous.key === current.key;
+  }
+  // 不按视口交集过滤：已加载的历史可以位于当前滚动视口之外。
+  function contextNodeHidden(node, includeOpacity = true) {
+    if (node.closest('[hidden],[inert],[aria-hidden="true"],[data-message-render-skipped]:not([data-message-render-skipped="false"])')) return true;
+    if (!node.isConnected) return false;
+    const style = getComputedStyle(node);
+    if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse"
+      || style.contentVisibility === "hidden" || (includeOpacity && Number(style.opacity) === 0)) return true;
+    if (style.display !== "contents" && typeof node.checkVisibility === "function") {
+      return !node.checkVisibility({ checkOpacity: includeOpacity, checkVisibilityCSS: true, contentVisibilityAuto: false });
+    }
+    for (let parent = node; parent; parent = parent.parentElement) {
+      const current = getComputedStyle(parent);
+      if (current.display === "none" || current.visibility === "hidden" || current.visibility === "collapse"
+        || current.contentVisibility === "hidden" || (includeOpacity && Number(current.opacity) === 0)) return true;
+    }
+    return false;
+  }
+  function cloneContextMessage(node) {
+    const clone = node.cloneNode(true);
+    const originals = [...node.querySelectorAll("*")];
+    const copies = [...clone.querySelectorAll("*")];
+    for (let index = 0; index < originals.length; index++) {
+      if (contextNodeHidden(originals[index])) copies[index].remove();
+    }
+    return clone;
+  }
   // 仅由 enhance 点击路径调用；不订阅输入事件，不保存正文快照。
   function recentContextOrigin(node, container) {
     if (!node?.isConnected || !container?.contains(node)) return null;
+    const dots = dotsContextScope(container);
+    if (dots) {
+      if (!dots.root || !dots.root.querySelector(".message-list")) return null;
+      const root = dots.root;
+      const identity = [...root.querySelectorAll("article.message-row")]
+        .map(row => row.getAttribute("data-message-id") || "").join("|");
+      return { root, pane: dots.pane, identity, key: session(), kind: "dots" };
+    }
     const boundary = container.closest(
       "[data-app-shell-tab-panel-controller],[data-app-shell-focus-area],[data-pip-anchor-host],[data-thread-id],[data-conversation-id],[data-session-id]",
     );
@@ -1204,9 +1322,10 @@ Do not reproduce history unless needed to clarify the draft.`
     return null;
   }
   const contextExcluded =
-    "[data-codex-plus-ext],[data-axpe],[hidden],[inert],script,style,button,[role='button'],svg,h4.sr-only,[data-message-type='reasoning'],[data-testid*='reasoning'],[data-testid*='tool'],[data-tool-call-id],[data-testid*='attachment'],[data-type='attachment'],details";
+    "[data-codex-plus-ext],[data-axpe],[hidden],[inert],[aria-hidden='true'],script,style,button,[role='button'],svg,h4.sr-only,[data-message-type='reasoning'],[data-testid*='reasoning'],[data-testid*='tool'],[data-tool-call-id],[data-testid*='attachment'],[data-type='attachment'],details";
   function contextText(message) {
-    const clone = message.cloneNode(true);
+    if (contextNodeHidden(message)) return "";
+    const clone = cloneContextMessage(message);
     clone.querySelectorAll(contextExcluded).forEach((item) => item.remove());
     const parts = [];
     const boundary = () => {
@@ -1243,7 +1362,7 @@ Do not reproduce history unless needed to clarify the draft.`
       ...message.querySelectorAll("button,[role='button']"),
     ].filter(
       (el) =>
-        !el.closest(
+        !contextNodeHidden(el, false) && !el.closest(
           "pre,code,[hidden],[inert],[data-codex-plus-ext],[data-message-type='reasoning'],[data-testid*='reasoning'],[data-testid*='tool']",
         ),
     );
@@ -1273,7 +1392,7 @@ Do not reproduce history unless needed to clarify the draft.`
     try {
       const origin = recentContextOrigin(node, container);
       if (!origin) return null;
-      const turns = [
+      const turns = origin.kind === "dots" ? dotsContextTurns(origin.root, count) : [
         ...origin.root.querySelectorAll("[data-content-search-turn-key]"),
       ].filter(
         (turn) =>
@@ -1285,6 +1404,7 @@ Do not reproduce history unless needed to clarify the draft.`
       let characters = 0;
       for (const turn of turns.reverse()) {
         const message = (role) => {
+          if (origin.kind === "dots") return turn[role];
           const markers = [
             ...turn.querySelectorAll(
               `[data-conversation-role="${role}"],[data-message-author-role="${role}"]`,
@@ -1298,7 +1418,7 @@ Do not reproduce history unless needed to clarify the draft.`
                 marker.matches("h4.sr-only") ? marker.parentElement : marker,
               ),
             ),
-          ];
+          ].filter(node => !contextNodeHidden(node));
           if (role === "user") return nodes.length === 1 ? nodes[0] : null;
           // 一轮可含多段助手消息，只选择最后一段带完成操作区的回答。
           return nodes.reverse().find(hasCompletedContextActions) || null;
@@ -1314,7 +1434,7 @@ Do not reproduce history unless needed to clarify the draft.`
           continue;
         const streaming =
           "[aria-busy='true'],[data-is-streaming='true'],[data-streaming='true'],[data-message-status='in_progress'],[data-status='streaming']";
-        if (turn.matches(streaming) || turn.querySelector(streaming)) continue;
+        if (origin.kind !== "dots" && (turn.matches(streaming) || turn.querySelector(streaming))) continue;
         const userText = contextText(user),
           assistantText = contextText(assistant);
         if (!userText || !assistantText) return null;
@@ -1361,6 +1481,7 @@ Do not reproduce history unless needed to clarify the draft.`
     const special = unsafe(node),
       structure = node.innerHTML,
       attachmentSnapshot = attachmentState(container);
+    const owner = dotsComposerIdentity(container);
     const contextEnabled = config.includeRecentContext === true;
     const context = contextEnabled
       ? collectRecentContext(node, container)
@@ -1368,6 +1489,7 @@ Do not reproduce history unless needed to clarify the draft.`
     const contextNotice = contextEnabled && !context ? "（未附带上文）" : "";
     const current = startJob();
     job = current;
+    current.owner = owner;
     const lock = lockEditor(node, container);
     current.controller.signal.addEventListener("abort", lock.release, {
       once: true,
@@ -1388,6 +1510,7 @@ Do not reproduce history unless needed to clarify the draft.`
       const located = locate();
       if (
         key !== session() ||
+        !sameDotsComposer(owner, container) ||
         !recentContextUnchanged(context, node, container) ||
         node !== located?.node ||
         container !== located?.container ||
@@ -1415,9 +1538,9 @@ Do not reproduce history unless needed to clarify the draft.`
         );
         return;
       }
-      beginDraft(current, { key, original, rev, container }, output);
+      beginDraft(current, { key, original, rev, container, owner }, output);
       lock.prepareWrite();
-      const result = await write(node, output);
+      const result = await write(node, output, owner);
       if (result.status !== "applied") {
         if (disposed) return;
         if (current.controller.signal.aborted) {
@@ -1428,7 +1551,7 @@ Do not reproduce history unless needed to clarify the draft.`
         return;
       }
       version++;
-      rememberDraft(key, { original, result: text(editor), revision: version });
+      rememberDraft(key, { original, result: text(editor), revision: version, owner });
       say("增强成功，尚未发送；可还原原文" + contextNotice);
     } catch (error) {
       if (!disposed && job === current) say(errorText(error, current));
@@ -1451,13 +1574,14 @@ Do not reproduce history unless needed to clarify the draft.`
       !node ||
       text(node) !== record.result ||
       version !== record.revision ||
+      !sameDotsComposer(record.owner, shell) ||
       composing
     ) {
       drafts.delete(key);
       update();
       return;
     }
-    const result = await write(node, record.original);
+    const result = await write(node, record.original, record.owner);
     if (result.status === "applied") {
       version++;
       drafts.delete(key);
@@ -1962,6 +2086,12 @@ Do not reproduce history unless needed to clarify the draft.`
     hideTooltip();
     schedule();
   });
+  listen(document, "pointerdown", markDotsNavigation, true);
+  listen(document, "keydown", (event) => {
+    if (!event.isComposing && ["Enter", " ", "ArrowUp", "ArrowDown", "Tab"].includes(event.key)) markDotsNavigation(event);
+  }, true);
+  listen(window, "popstate", () => markDotsNavigation());
+  listen(window, "hashchange", () => markDotsNavigation());
   listen(window, "blur", hideTooltip);
   listen(window, "resize", () => {
     schedulePosition();
