@@ -15,7 +15,7 @@ test("Dots 与上下文预算的合并契约", async (t) => {
     ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? {executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH} : {})});
   async function pageFor(protocol, count, enabled, rows) {
     const page = await browser.newPage();
-    await page.route("https://dots-budget.test/**", route => route.fulfill({contentType:"text/html",body:`<style>.composer-surface-chrome{height:150px}.ProseMirror{height:40px}.message-text{display:block}</style><main class="thread-pane"><div data-role="messages-scroll"><div class="message-list">${rows}</div></div><div class="composer-surface-chrome"><div class="ProseMirror" contenteditable="true"></div></div></main>`}));
+    await page.route("https://dots-budget.test/**", route => route.fulfill({contentType:"text/html",body:`<style>.composer-surface-chrome{height:150px}.ProseMirror{height:40px}.message-text{display:block}</style><main class="thread-pane"><div class="messaging-root"><div data-role="messages-scroll"><div class="message-list">${rows}</div></div></div><div class="composer-surface-chrome"><div class="ProseMirror" contenteditable="true"></div></div></main>`}));
     await page.goto("https://dots-budget.test/");
     await page.evaluate(({protocol,count,enabled}) => {
       localStorage.setItem("ax.promptEnhancer.config.v1", JSON.stringify({protocol,baseUrl:"https://example.test/v1",apiKey:"synthetic-key",model:"test-model",includeRecentContext:enabled,recentContextCount:count}));

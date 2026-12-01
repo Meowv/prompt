@@ -677,8 +677,10 @@ test("对话上下文：完整脚本配置、采集与请求保护", async (t) =
           await page.evaluate(() => {
             window.__reads = 0;
             const root = document.querySelector('[data-role="messages-scroll"],.thread-scroll-container');
-            const query = root.querySelectorAll.bind(root);
-            root.querySelectorAll = selector => { window.__reads++; return query(selector); };
+            for (const target of new Set([root, root.closest("main")])) {
+              const query = target.querySelectorAll.bind(target);
+              target.querySelectorAll = selector => { window.__reads++; return query(selector); };
+            }
             document.querySelector(".ProseMirror").dispatchEvent(new CompositionEvent("compositionstart", {bubbles:true}));
           });
           await page.getByRole("button", {name:"增强提示词",exact:true}).dispatchEvent("click");
@@ -762,6 +764,44 @@ test("对话上下文：完整脚本配置、采集与请求保护", async (t) =
         assert.equal(await page.evaluate(() => JSON.parse(window.__sent[1].messages.at(-1).content).history.length),4);
       } finally { await page.close(); }
     });
+    for (const style of ["display:none", "visibility:hidden", "opacity:0", "content-visibility:hidden"]) {
+      await t.test(`Dots 隐藏正文根节点不进入历史 ${style}`, async () => {
+        const html = dotFixture(dotRow("u", "user", "question") + dotRow("a", "assistant", "secret"))
+          .replace('<div class="message-text">secret', `<div class="message-text" style="${style}">secret`);
+        const page = await pageFor(true, html);
+        try { assert.equal(await collect(page), null); } finally { await page.close(); }
+      });
+    }
+    await t.test("普通路径排除未渲染正文且通用滚动标记不劫持路径", async () => {
+      const html = fixture(turn("1", "question", 'answer<span data-message-render-skipped>secret</span>'))
+        .replace('<main ', '<main class="thread-pane" ')
+        .replace('<div class="thread-scroll-container">', '<div data-role="messages-scroll"><div class="message-list"></div></div><div class="thread-scroll-container">');
+      const page = await pageFor(true, html);
+      try { assert.equal((await collect(page))[1].text, "answer"); } finally { await page.close(); }
+    });
+    await t.test("正文透明节点被排除，悬浮操作区仍可判断完成", async () => {
+      const html = fixture(turn("1", "question", 'answer<span style="opacity:0">secret</span>'))
+        .replace('class="actions"', 'class="actions" style="opacity:0"');
+      const page = await pageFor(true, html);
+      try { assert.equal((await collect(page))[1].text, "answer"); } finally { await page.close(); }
+    });
+    for (const navigate of [false, true]) {
+      await t.test(`Dots 空会话自动回填并保护导航，navigate=${navigate}`, async () => {
+        const page = await pageFor(false, dotFixture("", '<button id="another-chat">next chat</button>'));
+        try {
+          await page.getByRole("button", {name:"增强提示词",exact:true}).click();
+          await page.waitForFunction(() => !!window.__respond);
+          if (navigate) await page.locator("#another-chat").click();
+          await page.evaluate(() => window.__respond());
+          if (navigate) {
+            await page.waitForSelector(".axpe-panel");
+            assert.equal(await page.locator(".ProseMirror").innerText(), "按刚才方案继续");
+          } else {
+            await page.waitForFunction(() => document.querySelector(".ProseMirror").textContent.includes("请按已确认"));
+          }
+        } finally { await page.close(); }
+      });
+    }
     await t.test("Dots 虚拟化缺少用户提问不构造问答", async () => {
       const page = await pageFor(true, dotFixture(dotRow("a", "assistant", "orphan")));
       try { assert.equal(await collect(page), null); } finally { await page.close(); }
