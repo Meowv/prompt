@@ -92,6 +92,96 @@ test("对话上下文：完整脚本配置、采集与请求保护", async (t) =
     }, count);
   }
   try {
+    function dotRow(id, role, value, extra = "") {
+      const controls = role === "assistant"
+        ? '<div class="message-inline-actions"><button data-action="toggle-reaction-picker">react</button><button data-action="reply">reply</button></div>'
+        : "";
+      return `<article class="message-row ${role === "user" ? "self" : ""}" data-message-id="${id}" ${role === "assistant" ? "data-dot-message" : ""} ${extra}><div class="message-text">${value}</div>${controls}</article>`;
+    }
+    function dotFixture(rows, extra = "") {
+      return `<style>.composer-surface-chrome{height:100px}.ProseMirror{height:30px}.messages-scroll{height:300px;overflow:auto}</style><main class="thread-pane"><div class="messaging-root"><div class="messages-scroll" data-role="messages-scroll"><div class="message-list">${rows}</div></div></div><div class="composer-surface-chrome"><div class="ProseMirror" contenteditable="true"></div></div></main>${extra}`;
+    }
+    await t.test("Dots 按 DOM 顺序采集最近 1 到 4 轮并合并连续回复", async () => {
+      const rows = [1, 2, 3, 4].map(i => dotRow(`u${i}`, "user", `question ${i}`) + dotRow(`a${i}`, "assistant", `answer ${i}`)).join("") + dotRow("a5", "assistant", "continued");
+      const page = await pageFor(true, dotFixture(rows));
+      try {
+        for (const count of [1, 2, 3, 4]) {
+          const history = await collect(page, count);
+          assert.equal(history.length, count * 2);
+          assert.equal(history.at(-2).text, "question 4");
+          assert.equal(history.at(-1).text, "answer 4\ncontinued");
+        }
+      } finally { await page.close(); }
+    });
+    for (const [name, answer] of [
+      ["流式消息", dotRow("a", "assistant", "partial", 'data-streaming="true"')],
+      ["无操作区", dotRow("a", "assistant", "answer").replace(/<div class="message-inline-actions">.*?<\/div>/, "")],
+      ["虚拟化正文", dotRow("a", "assistant", "answer", 'data-message-render-skipped="true"')],
+      ["未知参与者", dotRow("a", "other", "private")],
+    ]) {
+      await t.test(`Dots 排除${name}`, async () => {
+        const page = await pageFor(true, dotFixture(dotRow("u", "user", "question") + answer));
+        try { assert.equal(await collect(page), null); } finally { await page.close(); }
+      });
+    }
+    await t.test("Dots 输入中跳过最新轮次并保留之前完整轮次", async () => {
+      const rows = dotRow("u1", "user", "old") + dotRow("a1", "assistant", "complete") + dotRow("u2", "user", "new") + dotRow("a2", "assistant", "partial") + '<span class="typing-dots">...</span>';
+      const page = await pageFor(true, dotFixture(rows));
+      try { assert.deepEqual(await collect(page), [{role:"user",text:"old"},{role:"assistant",text:"complete"}]); } finally { await page.close(); }
+    });
+    await t.test("Dots 不借用其他窗格并在原节点复用换聊天时拒绝回填", async () => {
+      const page = await pageFor(true, dotFixture(dotRow("u", "user", "local") + dotRow("a", "assistant", "local answer"), '<main class="thread-pane"><div data-role="messages-scroll"><article class="message-row self" data-message-id="private"><div class="message-text">other pane</div></article></div></main>'));
+      try {
+        assert.equal((await collect(page))[0].text, "local");
+        const valid = await page.evaluate(() => {
+          const node = document.querySelector(".ProseMirror"), shell = document.querySelector(".composer-surface-chrome");
+          const snapshot = window.__contextTest.collectRecentContext(node, shell);
+          document.querySelector("article[data-message-id]").setAttribute("data-message-id", "changed-chat");
+          return window.__contextTest.recentContextUnchanged(snapshot, node, shell);
+        });
+        assert.equal(valid, false);
+      } finally { await page.close(); }
+    });
+    await t.test("Dots 正常增强请求携带上文且换聊天后仅显示预览", async () => {
+      const page = await pageFor(true, dotFixture(dotRow("u", "user", "question") + dotRow("a", "assistant", "answer")));
+      try {
+        await page.getByRole("button", { name: "增强提示词", exact: true }).click();
+        await page.waitForFunction(() => window.__sent.length === 1);
+        const payload = await page.evaluate(() => window.__sent[0].messages.at(-1).content);
+        assert.deepEqual(JSON.parse(payload).history, [{role:"user",text:"question"},{role:"assistant",text:"answer"}]);
+        assert.doesNotMatch(payload, /data-message-id|messages-scroll/);
+        await page.evaluate(() => {
+          document.querySelector("article").setAttribute("data-message-id", "new-chat");
+          window.__respond();
+        });
+        await page.waitForSelector(".axpe-panel");
+        assert.equal(await page.locator(".ProseMirror").innerText(), "按刚才方案继续");
+      } finally { await page.close(); }
+    });
+    await t.test("Dots 关闭上下文与输入法期间不采集消息", async () => {
+      const page = await pageFor(false, dotFixture(dotRow("u", "user", "question") + dotRow("a", "assistant", "answer")));
+      try {
+        await page.evaluate(() => {
+          window.__dotReads = 0;
+          const root = document.querySelector('[data-role="messages-scroll"]');
+          const original = root.querySelectorAll.bind(root);
+          root.querySelectorAll = selector => { window.__dotReads++; return original(selector); };
+          const editor = document.querySelector(".ProseMirror");
+          editor.dispatchEvent(new CompositionEvent("compositionstart", {bubbles:true}));
+          editor.dispatchEvent(new InputEvent("input", {bubbles:true,isComposing:true}));
+          window.__axPromptEnhancerV1.ensure();
+          editor.dispatchEvent(new CompositionEvent("compositionend", {bubbles:true}));
+        });
+        await page.getByRole("button", { name: "增强提示词", exact: true }).click();
+        await page.waitForFunction(() => window.__sent.length === 1);
+        assert.equal(await page.evaluate(() => window.__dotReads), 0);
+        assert.equal(await page.evaluate(() => window.__sent[0].messages.at(-1).content), "按刚才方案继续");
+      } finally { await page.close(); }
+    });
+    await t.test("Dots 虚拟化缺少用户提问不构造问答", async () => {
+      const page = await pageFor(true, dotFixture(dotRow("a", "assistant", "orphan")));
+      try { assert.equal(await collect(page), null); } finally { await page.close(); }
+    });
     await t.test(
       "旧配置默认关闭，未保存不生效，保存和重载保留开关",
       async () => {

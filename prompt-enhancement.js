@@ -1162,6 +1162,18 @@ Do not reproduce history unless needed to clarify the draft.`
   // 仅由 enhance 点击路径调用；不订阅输入事件，不保存正文快照。
   function recentContextOrigin(node, container) {
     if (!node?.isConnected || !container?.contains(node)) return null;
+    const dotsPane = container.closest("main.thread-pane");
+    if (dotsPane) {
+      const roots = [...dotsPane.querySelectorAll('[data-role="messages-scroll"]')]
+        .filter(root => !root.closest('[hidden],[inert],[data-codex-plus-ext]'));
+      if (roots.length !== 1) return null;
+      const root = roots[0];
+      // Dots 会复用窗格；消息身份变化时，当前请求只能提供预览。
+      const identity = [...root.querySelectorAll("article.message-row")]
+        .map(row => row.getAttribute("data-message-id") || "")
+        .join("|");
+      return { root, pane: dotsPane, identity, key: session(), kind: "dots" };
+    }
     const boundary = container.closest(
       "[data-app-shell-tab-panel-controller],[data-app-shell-focus-area],[data-pip-anchor-host],[data-thread-id],[data-conversation-id],[data-session-id]",
     );
@@ -1265,6 +1277,49 @@ Do not reproduce history unless needed to clarify the draft.`
       )
     );
   }
+  function dotsContextTurns(root, count) {
+    const rows = [...root.querySelectorAll("article.message-row")];
+    const turns = [];
+    const limit = [1, 2, 3, 4].includes(count) ? count : 1;
+    const streaming = "[aria-busy='true'],[data-is-streaming='true'],[data-streaming='true'],[data-message-status='in_progress'],[data-status='streaming']";
+    const typing = [...root.querySelectorAll(".typing-dots")]
+      .some(node => !node.closest("[hidden],[inert]") && node.getClientRects().length > 0);
+    let latest = true;
+    let responses = [];
+    let invalid = false;
+    for (const row of rows.reverse()) {
+      const unavailable = !row.getAttribute("data-message-id")
+        || !!row.closest("[hidden],[inert],[data-codex-plus-ext]")
+        || row.getAttribute("data-message-render-skipped") === "true"
+        || row.matches(streaming) || !!row.querySelector(streaming);
+      const bodies = [...row.querySelectorAll(".message-text")];
+      if (row.classList.contains("self")) {
+        if (responses.length && !invalid && !unavailable && bodies.length === 1
+          && !row.hasAttribute("data-dot-message") && !(latest && typing)) {
+          // 归一化消息节点，继续使用普通聊天的正文提取与预算处理。
+          const assistant = document.createElement("div");
+          for (const body of responses) assistant.append(body.cloneNode(true));
+          turns.unshift({ user: bodies[0], assistant });
+          if (turns.length >= limit) break;
+        }
+        responses = [];
+        invalid = false;
+        latest = false;
+        continue;
+      }
+      const actions = [...row.querySelectorAll(".message-inline-actions button[data-action]")]
+        .filter(action => !action.closest("pre,code,[hidden],[inert],[data-codex-plus-ext]"));
+      const reply = actions.find(action => action.getAttribute("data-action") === "reply");
+      const complete = reply && actions.some(action => action.parentElement === reply.parentElement
+        && action.getAttribute("data-action") === "toggle-reaction-picker");
+      if (unavailable || !row.hasAttribute("data-dot-message") || bodies.length !== 1 || !complete) {
+        invalid = true;
+        continue;
+      }
+      responses.unshift(bodies[0]);
+    }
+    return turns;
+  }
   function collectRecentContext(
     node,
     container,
@@ -1273,7 +1328,7 @@ Do not reproduce history unless needed to clarify the draft.`
     try {
       const origin = recentContextOrigin(node, container);
       if (!origin) return null;
-      const turns = [
+      const turns = origin.kind === "dots" ? dotsContextTurns(origin.root, count) : [
         ...origin.root.querySelectorAll("[data-content-search-turn-key]"),
       ].filter(
         (turn) =>
@@ -1285,6 +1340,7 @@ Do not reproduce history unless needed to clarify the draft.`
       let characters = 0;
       for (const turn of turns.reverse()) {
         const message = (role) => {
+          if (origin.kind === "dots") return turn[role];
           const markers = [
             ...turn.querySelectorAll(
               `[data-conversation-role="${role}"],[data-message-author-role="${role}"]`,
@@ -1314,7 +1370,7 @@ Do not reproduce history unless needed to clarify the draft.`
           continue;
         const streaming =
           "[aria-busy='true'],[data-is-streaming='true'],[data-streaming='true'],[data-message-status='in_progress'],[data-status='streaming']";
-        if (turn.matches(streaming) || turn.querySelector(streaming)) continue;
+        if (origin.kind !== "dots" && (turn.matches(streaming) || turn.querySelector(streaming))) continue;
         const userText = contextText(user),
           assistantText = contextText(assistant);
         if (!userText || !assistantText) return null;
