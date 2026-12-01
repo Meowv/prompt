@@ -92,6 +92,25 @@ test("对话上下文：完整脚本配置、采集与请求保护", async (t) =
     }, count);
   }
   try {
+      await t.test("超长单轮仍附带6000 Unicode字符并继续发送增强请求", async () => {
+        const answer = "😀".repeat(6500) + "recent conclusion";
+        const html = fixture(turn("u", "question", answer));
+        const page = await pageFor(true, html);
+        try {
+          const history = await collect(page);
+          assert.equal(history.length, 2);
+          assert.equal(history.reduce((total, message) => total + [...message.text].length, 0), 6000);
+          assert.equal(history[0].text, "question");
+          assert.ok(history[1].text.endsWith("recent conclusion"));
+          assert.equal(history[1].truncated, true);
+          await page.getByRole("button", { name: "增强提示词", exact: true }).click();
+          await page.waitForFunction(() => window.__sent.length === 1);
+          const payload = await page.evaluate(() => JSON.parse(window.__sent[0].messages.at(-1).content));
+          assert.deepEqual(payload.history, history);
+          assert.doesNotMatch(await page.locator(".axpe-notice").innerText(), /未附带上文/);
+          assert.doesNotMatch(history[1].text, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+        } finally { await page.close(); }
+      });
     await t.test(
       "旧配置默认关闭，未保存不生效，保存和重载保留开关",
       async () => {
@@ -136,7 +155,7 @@ test("对话上下文：完整脚本配置、采集与请求保护", async (t) =
           assert.equal(
             await page
               .getByText(
-                "帮助增强模型理解“继续”“按刚才方案”等依赖上文的表达，提高结果相关性。1 条是一轮问答，最多 4 条。所选上文会随草稿发送至配置的模型服务；仅使用当前页面已加载的内容，总计超出 6000 字符时本次不附带上文。",
+                "帮助增强模型理解“继续”“按刚才方案”等依赖上文的表达，提高结果相关性。1 条是一轮问答，最多 4 条。所选上文会随草稿发送至配置的模型服务；仅使用当前页面已加载的内容，总计最多附带 6000 字符，优先保留最近内容，超出部分截断。",
               )
               .isVisible(),
             true,
@@ -290,7 +309,7 @@ test("对话上下文：完整脚本配置、采集与请求保护", async (t) =
       }
     });
     await t.test(
-      "不足四轮仅使用已加载轮次，6000 字符限制按全部选中内容计算",
+      "不足四轮使用已有轮次，超限时保留预算内最近内容",
       async () => {
         const page = await pageFor(
           true,
@@ -310,7 +329,12 @@ test("对话上下文：完整脚本配置、采集与请求保护", async (t) =
         );
         try {
           assert.equal((await collect(large, 1)).length, 2);
-          assert.equal(await collect(large, 2), null);
+          const history = await collect(large, 2);
+          assert.equal(history.length, 4);
+          assert.equal(history.reduce((total, message) => total + [...message.text].length, 0), 6000);
+          assert.equal(history.at(-1).text, "字".repeat(3000));
+          assert.equal(history.at(-2).text, "q2");
+          assert.ok(history[1].truncated);
         } finally {
           await large.close();
         }
@@ -421,7 +445,6 @@ test("对话上下文：完整脚本配置、采集与请求保护", async (t) =
           ),
         ),
       ],
-      ["超长整轮省略", fixture(turn("1", "question", "字".repeat(6000)))],
       [
         "虚拟化缺少提问",
         fixture(
