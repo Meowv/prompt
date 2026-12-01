@@ -192,3 +192,11 @@ node --test tests/*.browser.cjs
 _An unofficial Codex++ userscript. Not affiliated with OpenAI or the Codex++ maintainers._
 
 </div>
+
+### Dots 与预算变更的组合回归
+
+合并 Dots 结构适配和上下文预算截断后，另行运行组合入口。它检查两种协议、2/4轮配置、连续回复和Unicode截断以及关闭配置的载荷。该入口要求两项功能均已合并。
+
+```bash
+node --test tests/integration/dots-context-budget.browser.cjs
+```
