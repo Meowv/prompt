@@ -772,6 +772,14 @@ test("对话上下文：完整脚本配置、采集与请求保护", async (t) =
         try { assert.equal(await collect(page), null); } finally { await page.close(); }
       });
     }
+    for (const style of ["display:none", "visibility:hidden", "opacity:0", "content-visibility:hidden"]) {
+      await t.test(`Dots 正文祖先隐藏时不进入历史 ${style}`, async () => {
+        const html = dotFixture(dotRow("u", "user", "question") + dotRow("a", "assistant", "secret"))
+          .replace('<div class="message-text">secret</div>', `<div style="${style}"><div class="message-text">secret</div></div>`);
+        const page = await pageFor(true, html);
+        try { assert.equal(await collect(page), null); } finally { await page.close(); }
+      });
+    }
     await t.test("普通路径排除未渲染正文且通用滚动标记不劫持路径", async () => {
       const html = fixture(turn("1", "question", 'answer<span data-message-render-skipped>secret</span>'))
         .replace('<main ', '<main class="thread-pane" ')
