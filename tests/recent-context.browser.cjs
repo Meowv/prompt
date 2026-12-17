@@ -790,15 +790,21 @@ test("对话上下文：完整脚本配置、采集与请求保护", async (t) =
         } finally { await page.close(); }
       });
     }
-    for (const changed of [false, true]) {
-      await t.test(`Dots 还原缓存核对聊天身份，changed=${changed}`, async () => {
-        const page = await pageFor(false, dotFixture(dotRow("u", "user", "question") + dotRow("a", "assistant", "answer")));
+    for (const action of ["不切换", "点击窗格外空白", "点击无关按钮", "切换会话"]) {
+      await t.test(`Dots 还原缓存核对聊天身份，${action}`, async () => {
+        const changed = action === "切换会话";
+        const page = await pageFor(false, dotFixture(
+          dotRow("u", "user", "question") + dotRow("a", "assistant", "answer"),
+          '<div id="blank" style="height:40px"></div><button id="theme">主题</button>',
+        ));
         try {
           await page.getByRole("button", {name:"增强提示词",exact:true}).click();
           await page.waitForFunction(() => !!window.__respond);
           await page.evaluate(() => window.__respond());
           await page.waitForFunction(() => document.querySelector(".ProseMirror").textContent.includes("请按已确认"));
           await page.waitForFunction(() => document.querySelector(".axpe-bar button").getAttribute("aria-busy") !== "true");
+          if (action === "点击窗格外空白") await page.locator("#blank").click();
+          if (action === "点击无关按钮") await page.locator("#theme").click();
           if (changed) await page.evaluate(() => document.querySelector("article").setAttribute("data-message-id", "another-chat"));
           await page.locator(".axpe-bar button").filter({hasText:"还原"}).dispatchEvent("click");
           await page.waitForTimeout(50);
@@ -861,6 +867,7 @@ test("对话上下文：完整脚本配置、采集与请求保护", async (t) =
           await page.getByRole("button", {name:"增强提示词",exact:true}).click();
           await page.waitForFunction(() => !!window.__respond);
           if (navigate) await page.locator("#another-chat").click();
+          else await page.evaluate(() => document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })));
           await page.evaluate(() => window.__respond());
           if (navigate) {
             await page.waitForSelector(".axpe-panel");

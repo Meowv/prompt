@@ -1212,8 +1212,17 @@ Do not reproduce history unless needed to clarify the draft.`
   let nextDotsComposerNode = 0;
   let dotsNavigationVersion = 0;
   function markDotsNavigation(event) {
-    if (!job?.owner && !drafts.get(session())?.owner) return;
-    if (event && (shell?.closest("main.thread-pane")?.contains(event.target) || own(event.target))) return;
+    const owner = job?.owner || (drafts.size && drafts.get(session())?.owner);
+    if (!owner) return;
+    if (event) {
+      const target = event.target;
+      if (shell?.closest("main.thread-pane")?.contains(target) || own(target)) return;
+      // 空聊天没有消息 ID，额外防范复用同一编辑器的切换按钮。
+      const navigation = target.closest?.(
+        "a[href],[data-app-action-sidebar-thread-id],[data-thread-id],[data-conversation-id],[data-session-id],[role='tab'],[role='option']",
+      );
+      if (!navigation && !(owner.empty && target.closest?.("button,[role='button']"))) return;
+    }
     dotsNavigationVersion++;
   }
   function dotsNodeIdentity(node) {
@@ -1236,7 +1245,7 @@ Do not reproduce history unless needed to clarify the draft.`
     const firstId = list?.firstElementChild?.getAttribute("data-message-id");
     const lastId = list?.lastElementChild?.getAttribute("data-message-id");
     // 缓存只保留身份元数据，WeakMap 不持有已卸载窗格或消息正文。
-    return { bound: !!scope.root && !!list,
+    return { bound: !!scope.root && !!list, empty: !firstId && !lastId,
       key: JSON.stringify([dotsNodeIdentity(scope.pane), dotsNodeIdentity(scope.root), dotsNodeIdentity(list), firstId, lastId, dotsNavigationVersion]) };
   }
   function sameDotsComposer(previous, container) {
@@ -2108,7 +2117,7 @@ Do not reproduce history unless needed to clarify the draft.`
   });
   listen(document, "pointerdown", markDotsNavigation, true);
   listen(document, "keydown", (event) => {
-    if (!event.isComposing && ["Enter", " ", "ArrowUp", "ArrowDown", "Tab"].includes(event.key)) markDotsNavigation(event);
+    if (!event.isComposing && ["Enter", " ", "ArrowUp", "ArrowDown"].includes(event.key)) markDotsNavigation(event);
   }, true);
   listen(window, "popstate", () => markDotsNavigation());
   listen(window, "hashchange", () => markDotsNavigation());
