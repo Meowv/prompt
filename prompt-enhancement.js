@@ -1259,7 +1259,7 @@ Do not reproduce history unless needed to clarify the draft.`
       !!copy &&
       actions.some(
         (el) =>
-          /^(喜欢|不喜欢|评价回复|从此处开始分叉|like|dislike|rate response|give feedback|fork)/i.test(
+          /^(喜欢|不喜欢|评价回复|反馈$|从此处开始分叉|like|dislike|rate response|give feedback|feedback$|fork)/i.test(
             label(el),
           ) && el.parentElement === copy.parentElement,
       )
