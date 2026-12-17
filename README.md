@@ -6,7 +6,7 @@
 
 面向 [Codex++](https://github.com/BigPizzaV3/CodexPlusPlus) 的轻量用户脚本，在 Codex 输入框内一键增强提示词，由你检查后自行发送。
 
-![Version](https://img.shields.io/badge/version-1.0.2-2563eb)
+![Version](https://img.shields.io/badge/version-1.0.3-2563eb)
 ![Runtime](https://img.shields.io/badge/runtime-Codex%2B%2B-111827)
 ![API](https://img.shields.io/badge/API-OpenAI%20Compatible%20%7C%20Anthropic-0d9488)
 

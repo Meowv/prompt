@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         增强提示词
 // @namespace    prompt-enhancement
-// @version      1.0.2
+// @version      1.0.3
 // @description  在发送前智能优化 Codex 输入框中的提示词
 // @author:      Meowv
 // ==/UserScript==
@@ -2194,7 +2194,7 @@ Do not reproduce history unless needed to clarify the draft.`
     // 仅报告结构和状态，不包含草稿正文、会话标识或 API 配置。
     return JSON.stringify(
       {
-        version: "1.0.2",
+        version: "1.0.3",
         editor: box(editor),
         shell: box(shell),
         button: box(main),
@@ -2221,7 +2221,7 @@ Do not reproduce history unless needed to clarify the draft.`
       2,
     );
   }
-  window[NS] = { destroy, ensure, inspect, drafts, version: "1.0.2" };
+  window[NS] = { destroy, ensure, inspect, drafts, version: "1.0.3" };
   window.codexPlus?.onCleanup?.(destroy);
   listen(window, "pagehide", destroy);
   ensure();
